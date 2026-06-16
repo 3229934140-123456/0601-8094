@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..models import Tag, ResourceTag, TagCoOccurrence
-from ..schemas import TagFrequency, RelatedTag
+from ..schemas import TagFrequency, RelatedTag, NextCandidateTag
 
 
 def get_tag_frequencies(db: Session, limit: int = 50) -> list[TagFrequency]:
@@ -52,6 +52,58 @@ def get_related_tags(db: Session, tag_id: int, limit: int = 10) -> list[RelatedT
 
     related.sort(key=lambda x: x.jaccard_similarity, reverse=True)
     return related[:limit]
+
+
+def get_next_candidates(db: Session, selected_tag_ids: list[int], limit: int = 10) -> list[NextCandidateTag]:
+    if not selected_tag_ids:
+        return []
+
+    for tid in selected_tag_ids:
+        tag = db.query(Tag).filter(Tag.id == tid).first()
+        if not tag:
+            raise ValueError(f"Tag {tid} not found")
+
+    selected_set = set(selected_tag_ids)
+
+    candidate_scores: dict[int, float] = {}
+    candidate_co_counts: dict[int, int] = {}
+
+    for tid in selected_tag_ids:
+        co_rows = db.query(TagCoOccurrence).filter(
+            (TagCoOccurrence.tag_id_a == tid) | (TagCoOccurrence.tag_id_b == tid)
+        ).all()
+
+        for row in co_rows:
+            other_id = row.tag_id_b if row.tag_id_a == tid else row.tag_id_a
+            if other_id in selected_set:
+                continue
+
+            tag_count = db.query(func.count(ResourceTag.id)).filter(ResourceTag.tag_id == tid).scalar() or 0
+            other_count = db.query(func.count(ResourceTag.id)).filter(ResourceTag.tag_id == other_id).scalar() or 0
+            union = tag_count + other_count - row.count
+            jaccard = row.count / union if union > 0 else 0.0
+
+            candidate_scores[other_id] = candidate_scores.get(other_id, 0.0) + jaccard
+            candidate_co_counts[other_id] = candidate_co_counts.get(other_id, 0) + row.count
+
+    total_selected = len(selected_tag_ids)
+    results = []
+    for cid, score_sum in candidate_scores.items():
+        tag = db.query(Tag).filter(Tag.id == cid).first()
+        if not tag:
+            continue
+        avg_score = score_sum / total_selected if total_selected > 0 else 0.0
+        results.append(
+            NextCandidateTag(
+                tag_id=cid,
+                tag_name=tag.name,
+                score=round(avg_score, 4),
+                co_occurrence_count=candidate_co_counts[cid],
+            )
+        )
+
+    results.sort(key=lambda x: x.score, reverse=True)
+    return results[:limit]
 
 
 def rebuild_co_occurrence(db: Session):

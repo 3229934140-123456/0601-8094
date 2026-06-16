@@ -25,6 +25,7 @@ class TagOut(BaseModel):
 
 class TagTreeNode(TagOut):
     children: list["TagTreeNode"] = []
+    total_resource_count: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -32,6 +33,11 @@ class TagTreeNode(TagOut):
 class TagMergeRequest(BaseModel):
     source_tag_id: int
     target_tag_id: int
+
+
+class BatchMoveRequest(BaseModel):
+    tag_ids: list[int]
+    new_parent_id: Optional[int] = None
 
 
 class ResourceCreate(BaseModel):
@@ -65,15 +71,38 @@ class SearchRequest(BaseModel):
     or_tag_ids: list[int] = Field(default_factory=list)
     not_tag_ids: list[int] = Field(default_factory=list)
     include_children: bool = True
+    resource_type: Optional[str] = None
+    title_keyword: Optional[str] = None
+    created_after: Optional[datetime] = None
+    created_before: Optional[datetime] = None
     page: int = Field(1, ge=1)
     page_size: int = Field(20, ge=1, le=100)
+
+
+class MatchedTagInfo(BaseModel):
+    tag_id: int
+    tag_name: str
+    match_type: str
+
+
+class SearchResourceOut(BaseModel):
+    id: int
+    title: str
+    resource_type: str
+    url: str
+    created_at: datetime
+    updated_at: datetime
+    tags: list[TagOut] = []
+    matched_tags: list[MatchedTagInfo] = []
+
+    model_config = {"from_attributes": True}
 
 
 class SearchResult(BaseModel):
     total: int
     page: int
     page_size: int
-    resources: list[ResourceOut]
+    resources: list[SearchResourceOut]
 
 
 class TagFrequency(BaseModel):
@@ -87,3 +116,15 @@ class RelatedTag(BaseModel):
     tag_name: str
     co_occurrence_count: int
     jaccard_similarity: float
+
+
+class NextCandidateRequest(BaseModel):
+    selected_tag_ids: list[int]
+    limit: int = Field(10, ge=1, le=50)
+
+
+class NextCandidateTag(BaseModel):
+    tag_id: int
+    tag_name: str
+    score: float
+    co_occurrence_count: int

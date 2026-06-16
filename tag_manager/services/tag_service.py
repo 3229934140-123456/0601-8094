@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from ..models import Tag, ResourceTag, TagCoOccurrence
-from ..schemas import TagCreate, TagUpdate, TagOut, TagTreeNode, TagMergeRequest
+from ..schemas import TagCreate, TagUpdate, TagOut, TagTreeNode, TagMergeRequest, BatchMoveRequest
 
 
 def create_tag(db: Session, data: TagCreate) -> Tag:
@@ -98,13 +98,16 @@ def get_tag_tree(db: Session, root_id: int | None = None) -> list[TagTreeNode]:
 def _build_tree_node(db: Session, tag: Tag) -> TagTreeNode:
     cnt = db.query(func.count(ResourceTag.id)).filter(ResourceTag.tag_id == tag.id).scalar() or 0
     children = db.query(Tag).filter(Tag.parent_id == tag.id).all()
+    child_nodes = [_build_tree_node(db, c) for c in children]
+    total = cnt + sum(cn.total_resource_count for cn in child_nodes)
     return TagTreeNode(
         id=tag.id,
         name=tag.name,
         parent_id=tag.parent_id,
         created_at=tag.created_at,
         resource_count=cnt,
-        children=[_build_tree_node(db, c) for c in children],
+        total_resource_count=total,
+        children=child_nodes,
     )
 
 
@@ -130,6 +133,35 @@ def get_ancestors(db: Session, tag_id: int) -> list[Tag]:
         else:
             break
     return ancestors
+
+
+def batch_move_tags(db: Session, data: BatchMoveRequest) -> list[TagOut]:
+    if data.new_parent_id is not None:
+        parent = db.query(Tag).filter(Tag.id == data.new_parent_id).first()
+        if not parent:
+            raise ValueError(f"Parent tag {data.new_parent_id} not found")
+
+    result = []
+    for tid in data.tag_ids:
+        tag = db.query(Tag).filter(Tag.id == tid).first()
+        if not tag:
+            raise ValueError(f"Tag {tid} not found")
+        if tid == data.new_parent_id:
+            raise ValueError(f"Tag {tid} cannot be its own parent")
+        _check_circular(db, tid, data.new_parent_id) if data.new_parent_id is not None else None
+        tag.parent_id = data.new_parent_id
+        cnt = db.query(func.count(ResourceTag.id)).filter(ResourceTag.tag_id == tag.id).scalar() or 0
+        result.append(TagOut(id=tag.id, name=tag.name, parent_id=tag.parent_id, created_at=tag.created_at, resource_count=cnt))
+
+    db.commit()
+    return result
+
+
+def get_tag_with_descendant_stats(db: Session, tag_id: int) -> TagTreeNode:
+    tag = db.query(Tag).filter(Tag.id == tag_id).first()
+    if not tag:
+        raise ValueError(f"Tag {tag_id} not found")
+    return _build_tree_node(db, tag)
 
 
 def merge_tags(db: Session, data: TagMergeRequest) -> Tag:
@@ -179,6 +211,7 @@ def _merge_co_occurrence(db: Session, source_id: int, target_id: int):
     for row in source_rows:
         other_id = row.tag_id_b if row.tag_id_a == source_id else row.tag_id_a
         if other_id == target_id:
+            db.delete(row)
             continue
 
         a, b = min(target_id, other_id), max(target_id, other_id)

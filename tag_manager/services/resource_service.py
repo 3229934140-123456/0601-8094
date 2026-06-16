@@ -15,7 +15,7 @@ def create_resource(db: Session, data: ResourceCreate) -> Resource:
             raise ValueError(f"Tag {tid} not found")
         db.add(ResourceTag(resource_id=resource.id, tag_id=tid))
 
-    _update_co_occurrence_on_add(db, resource.id, data.tag_ids)
+    _update_co_occurrence_on_add(db, data.tag_ids)
     db.commit()
     db.refresh(resource)
     return resource
@@ -70,9 +70,8 @@ def update_resource(db: Session, resource_id: int, data: ResourceUpdate) -> Reso
             db.add(ResourceTag(resource_id=resource_id, tag_id=tid))
 
         if removed or added:
-            _update_co_occurrence_on_remove(db, resource_id, list(removed))
-            current_tags = new_tag_ids
-            _update_co_occurrence_on_add(db, resource_id, list(current_tags))
+            _update_co_occurrence_on_remove(db, list(removed))
+            _update_co_occurrence_on_add(db, list(added))
 
     db.commit()
     db.refresh(resource)
@@ -90,7 +89,7 @@ def delete_resource(db: Session, resource_id: int) -> bool:
         .filter(ResourceTag.resource_id == resource_id)
         .all()
     ]
-    _update_co_occurrence_on_remove(db, resource_id, tag_ids)
+    _update_co_occurrence_on_remove(db, tag_ids)
 
     db.query(ResourceTag).filter(ResourceTag.resource_id == resource_id).delete()
     db.delete(resource)
@@ -119,31 +118,30 @@ def resource_to_out(resource: Resource, db: Session) -> ResourceOut:
     )
 
 
-def _update_co_occurrence_on_add(db: Session, resource_id: int, tag_ids: list[int]):
+def _update_co_occurrence_on_add(db: Session, tag_ids: list[int]):
     if len(tag_ids) < 2:
         return
     for i in range(len(tag_ids)):
         for j in range(i + 1, len(tag_ids)):
-            a, b = min(tag_ids[i], tag_ids[j]), max(tag_ids[i], tag_ids[j])
-            co = db.query(TagCoOccurrence).filter(
-                TagCoOccurrence.tag_id_a == a, TagCoOccurrence.tag_id_b == b
-            ).first()
-            if co:
-                co.count += 1
-            else:
-                db.add(TagCoOccurrence(tag_id_a=a, tag_id_b=b, count=1))
+            _increment_co_occurrence(db, tag_ids[i], tag_ids[j], 1)
 
 
-def _update_co_occurrence_on_remove(db: Session, resource_id: int, tag_ids: list[int]):
+def _update_co_occurrence_on_remove(db: Session, tag_ids: list[int]):
     if len(tag_ids) < 2:
         return
     for i in range(len(tag_ids)):
         for j in range(i + 1, len(tag_ids)):
-            a, b = min(tag_ids[i], tag_ids[j]), max(tag_ids[i], tag_ids[j])
-            co = db.query(TagCoOccurrence).filter(
-                TagCoOccurrence.tag_id_a == a, TagCoOccurrence.tag_id_b == b
-            ).first()
-            if co:
-                co.count -= 1
-                if co.count <= 0:
-                    db.delete(co)
+            _increment_co_occurrence(db, tag_ids[i], tag_ids[j], -1)
+
+
+def _increment_co_occurrence(db: Session, tag_a: int, tag_b: int, delta: int):
+    a, b = min(tag_a, tag_b), max(tag_a, tag_b)
+    co = db.query(TagCoOccurrence).filter(
+        TagCoOccurrence.tag_id_a == a, TagCoOccurrence.tag_id_b == b
+    ).first()
+    if co:
+        co.count += delta
+        if co.count <= 0:
+            db.delete(co)
+    elif delta > 0:
+        db.add(TagCoOccurrence(tag_id_a=a, tag_id_b=b, count=delta))

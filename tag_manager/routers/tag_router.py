@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from ..database import get_db
-from ..schemas import TagCreate, TagUpdate, TagOut, TagTreeNode, TagMergeRequest
+from ..schemas import TagCreate, TagUpdate, TagOut, TagTreeNode, TagMergeRequest, BatchMoveRequest
 from ..services import tag_service
 
 router = APIRouter(prefix="/tags", tags=["Tags"])
@@ -70,6 +70,14 @@ def merge_tags(data: TagMergeRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.post("/batch-move", response_model=list[TagOut])
+def batch_move_tags(data: BatchMoveRequest, db: Session = Depends(get_db)):
+    try:
+        return tag_service.batch_move_tags(db, data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/{tag_id}/descendants", response_model=list[int])
 def get_descendants(tag_id: int, db: Session = Depends(get_db)):
     tag = tag_service.get_tag(db, tag_id)
@@ -91,3 +99,11 @@ def get_ancestors(tag_id: int, db: Session = Depends(get_db)):
         cnt = db.query(func.count(ResourceTag.id)).filter(ResourceTag.tag_id == a.id).scalar() or 0
         result.append(TagOut(id=a.id, name=a.name, parent_id=a.parent_id, created_at=a.created_at, resource_count=cnt))
     return result
+
+
+@router.get("/{tag_id}/stats", response_model=TagTreeNode)
+def get_tag_stats(tag_id: int, db: Session = Depends(get_db)):
+    try:
+        return tag_service.get_tag_with_descendant_stats(db, tag_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
